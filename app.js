@@ -4,7 +4,7 @@
 
   const STORAGE_KEY = 'fitness-app-v1';
   // 更新したら index.html の ?v= と一緒に上げる(古いファイルのキャッシュ対策)
-  const APP_VERSION = '11';
+  const APP_VERSION = '12';
   const WEEK = ['月', '火', '水', '木', '金', '土', '日'];
   const WEEK_PATTERNS = {
     1: [2], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5],
@@ -21,6 +21,10 @@
       fridge: [],
       lockedPlans: {},
       planSlots: {},
+      // メニューは Day1→Day2→… の順に回す。next は次にやる Day の番号
+      rotation: { next: 0 },
+      // 特定の週だけ曜日を変えたとき { 'その週の月曜日': [曜日] }
+      weekOverrides: {},
     };
   }
   function load() {
@@ -35,6 +39,10 @@
   }
 
   let state = load();
+  // 曜日を手動で選ぶ前のデータは、週◯回から曜日を補う
+  if (state.profile && !Array.isArray(state.profile.weekdays)) {
+    state.profile.weekdays = (WEEK_PATTERNS[state.profile.days] || [0, 2, 4]).slice();
+  }
   const ui = {
     tab: 'menu',
     obStep: 0,
@@ -51,6 +59,7 @@
     fridgeQuery: '',
     photo: null,
     quick: { parts: [], minutes: 45, variant: 0, result: null },
+    schedWeek: 0,
     openLog: null,
   };
 
@@ -240,7 +249,7 @@
     const templates = p.mode === 'split' ? splitTemplates(days, p.focus) : balancedTemplates(days, lv);
     const focus = p.mode === 'split' ? [] : p.focus;
     const seen = {};
-    const pattern = WEEK_PATTERNS[days];
+    const pattern = p.weekdays || WEEK_PATTERNS[days];
     const sessions = templates.map((t, i) => {
       const key = t.parts.join(',');
       const variant = seen[key] || 0;
@@ -322,9 +331,61 @@
     return null;
   }
 
-  function startSession(session, title) {
+  // ---------- 予定(曜日)と、メニューの回し方 ----------
+  function wdOf(dateStr) { const [y, m, d] = dateStr.split('-').map(Number); return (new Date(y, m - 1, d).getDay() + 6) % 7; }
+  function weekStartOf(dateStr) { return shiftDate(dateStr, -wdOf(dateStr)); }
+  function weekdaysFor(dateStr) {
+    const o = state.weekOverrides[weekStartOf(dateStr)];
+    return o || state.profile.weekdays;
+  }
+  function isScheduled(dateStr) { return weekdaysFor(dateStr).includes(wdOf(dateStr)); }
+  function trainedOn(dateStr) { return state.logs.some((l) => l.date === dateStr); }
+  function rotNext() {
+    const n = state.plan.days.length;
+    return ((state.rotation && state.rotation.next) || 0) % n;
+  }
+  // これからの予定日に、次にやる Day から順に割り当てる
+  function upcoming(count) {
+    const out = [];
+    let idx = rotNext();
+    const n = state.plan.days.length;
+    for (let i = 0; i < 28 && out.length < count; i++) {
+      const date = shiftDate(today(), i);
+      if (i === 0 && trainedOn(date)) continue;
+      if (!isScheduled(date)) continue;
+      out.push({ date, di: idx });
+      idx = (idx + 1) % n;
+    }
+    return out;
+  }
+  function wdNames(list) { return list.slice().sort((a, b) => a - b).map((i) => WEEK[i]).join('・'); }
+
+  // 記録を保存したら、次にやる Day を決める
+  function advanceRotation(act) {
+    const days = state.plan.days;
+    if (act.rotIdx != null && act.rotIdx < days.length) {
+      state.rotation = { next: (act.rotIdx + 1) % days.length };
+      return null;
+    }
+    if (act.parts && act.parts.length) {
+      // 部位を選んで作った日のあとは、鍛えた部位とかぶりが少ない Day を次にする
+      const start = rotNext();
+      let best = start, bestOverlap = Infinity;
+      for (let k = 0; k < days.length; k++) {
+        const i = (start + k) % days.length;
+        const overlap = days[i].parts.filter((x) => act.parts.includes(x)).length;
+        if (overlap < bestOverlap) { best = i; bestOverlap = overlap; }
+      }
+      const changed = best !== start;
+      state.rotation = { next: best };
+      return changed ? best : null;
+    }
+    return null;
+  }
+
+  function startSession(session, title, extra) {
     if (state.active) {
-      askConfirm('記録中のトレーニングがあります。破棄して新しく始めますか？', () => { state.active = null; startSession(session, title); }, '破棄して始める');
+      askConfirm('記録中のトレーニングがあります。破棄して新しく始めますか？', () => { state.active = null; startSession(session, title, extra); }, '破棄して始める');
       return;
     }
     state.active = {
@@ -332,6 +393,8 @@
       title,
       cardio: session.cardio,
       note: '',
+      rotIdx: extra && extra.rotIdx != null ? extra.rotIdx : null,
+      parts: extra && extra.parts ? extra.parts : null,
       entries: session.exercises.map((it) => {
         const prev = lastSetsFor(it.id);
         return {
@@ -392,7 +455,7 @@
 
   // ----- オンボーディング -----
   function blankProfile() {
-    return { goal: null, sex: null, age: '', height: '', weight: '', experience: null, equipment: null, days: 3, minutes: 60, mode: 'balanced', focus: [] };
+    return { goal: null, sex: null, age: '', height: '', weight: '', experience: null, equipment: null, days: 3, weekdays: [0, 2, 4], minutes: 60, mode: 'balanced', focus: [] };
   }
 
   function choiceCard(field, value, label, sub, icon, selected) {
@@ -431,9 +494,9 @@
           Object.entries(EQUIPMENT).map(([k, e]) => choiceCard('equipment', k, e.label, e.sub, '', ob.equipment === k)).join('') + '</div>';
         break;
       case 3:
-        body = '<h2>週に何回トレーニングしますか？</h2><div class="chips">' +
-          [1, 2, 3, 4, 5, 6].map((n) => chip('ob-set', n, '週' + n + '回', Number(ob.days) === n, 'data-field="days"')).join('') +
-          '</div><p class="hint">' + (WEEK_PATTERNS[ob.days] || []).map((i) => WEEK[i]).join('・') + ' に実施する想定で組みます(曜日は自由に変えてOK)。</p>' +
+        body = '<h2>何曜日にトレーニングしますか？</h2><div class="chips wd-chips">' +
+          WEEK.map((w, i) => chip('ob-wd', i, w, ob.weekdays.includes(i), `aria-pressed="${ob.weekdays.includes(i)}"`)).join('') +
+          '</div><p class="hint">' + (ob.weekdays.length ? '週' + ob.weekdays.length + '回(' + wdNames(ob.weekdays) + ')。毎週この曜日で続けます。曜日はあとから週ごとに変えられ、予定にない日にトレーニングしてもかまいません。' : '1日以上選んでください。') + '</p>' +
           '<h2>1回あたり何分使えますか？</h2><div class="chips">' +
           MINUTE_OPTIONS.map((m) => chip('ob-set', m, m >= 60 ? (m / 60) + '時間' + (m % 60 ? '半' : '') : m + '分', Number(ob.minutes) === m, 'data-field="minutes"')).join('') +
           '</div><p class="hint">ウォーミングアップ・ストレッチ込みの時間です。</p>';
@@ -446,7 +509,7 @@
           '</div><h2>' + (split ? '鍛えたい部位を選んでください' : '特に鍛えたい部位(任意)') + '</h2>' +
           '<div class="chips">' + PART_KEYS.map((k) => chip('ob-focus', k, PARTS[k], ob.focus.includes(k))).join('') +
           (split ? chip('ob-focus-all', '', 'すべて選択', false) : '') + '</div>' +
-          '<p class="hint">' + (split ? '選んだ部位だけで、週' + ob.days + '回に振り分けたメニューを作ります。' : '選んだ部位は種目数を多めにします。') + '</p>';
+          '<p class="hint">' + (split ? '選んだ部位だけで、週' + ob.weekdays.length + '回に振り分けたメニューを作ります。' : '選んだ部位は種目数を多めにします。') + '</p>';
         break;
       }
     }
@@ -479,6 +542,9 @@
       case 2:
         if (ob.experience === null) return '運動経験を選んでください';
         return ob.equipment ? '' : 'トレーニング環境を選んでください';
+      case 3:
+        if (!ob.weekdays.length) return 'トレーニングする曜日を1日以上選んでください';
+        return ob.weekdays.length > 6 ? '週に1日は休みの日を作ってください(最大6日)' : '';
       case 4:
         return ob.mode === 'split' && !ob.focus.length ? '鍛えたい部位を1つ以上選んでください' : '';
       default: return '';
@@ -487,10 +553,13 @@
 
   function finishOnboarding() {
     const ob = ui.ob;
-    const profile = Object.assign({}, ob, { age: num(ob.age), height: num(ob.height), weight: num(ob.weight), days: Number(ob.days), minutes: Number(ob.minutes) });
+    const weekdays = ob.weekdays.slice().sort((a, b) => a - b);
+    const profile = Object.assign({}, ob, { age: num(ob.age), height: num(ob.height), weight: num(ob.weight), weekdays, days: weekdays.length, minutes: Number(ob.minutes) });
     const weightChanged = !state.profile || state.profile.weight !== profile.weight;
     state.profile = profile;
     state.plan = generatePlan(profile);
+    state.rotation = { next: 0 };
+    state.weekOverrides = {};
     if (weightChanged) {
       state.weights = state.weights.filter((x) => x.date !== today());
       state.weights.push({ date: today(), kg: profile.weight });
@@ -526,36 +595,61 @@
     const p = state.profile;
     const plan = state.plan;
     const g = GOALS[p.goal];
-    const todayWd = (new Date().getDay() + 6) % 7;
-    const todayIdx = plan.days.findIndex((d) => d.weekday === todayWd);
+    const t = today();
+    const up = upcoming(5);
+    const dayTitle = (di) => `Day${di + 1}　${esc(plan.days[di].title)}`;
+    const next = up[0];
     let hero;
-    if (todayIdx >= 0) {
-      const s = plan.days[todayIdx];
+    if (isScheduled(t) && !trainedOn(t) && next && next.date === t) {
       hero = `<section class="hero">
-        <p class="eyebrow">今日 ${fmtDate(today())}</p>
-        <h1 class="hero-title">Day${todayIdx + 1}　${esc(s.title)}</h1>
-        <p class="hero-meta"><span class="num">${s.exercises.length}</span>種目・約<span class="num">${s.estMin}</span>分</p>
-        <button class="btn primary block" data-action="start-day" data-day="${todayIdx}">今日のメニューで記録を始める</button>
+        <p class="eyebrow">今日 ${fmtDate(t)}</p>
+        <h1 class="hero-title">${dayTitle(next.di)}</h1>
+        <p class="hero-meta"><span class="num">${plan.days[next.di].exercises.length}</span>種目・約<span class="num">${plan.days[next.di].estMin}</span>分</p>
+        <button class="btn primary block" data-action="start-day" data-day="${next.di}">今日のメニューで記録を始める</button>
       </section>`;
     } else {
-      const next = plan.days.slice().sort((a, b) => ((a.weekday - todayWd + 7) % 7) - ((b.weekday - todayWd + 7) % 7))[0];
-      const ni = plan.days.indexOf(next);
+      const done = trainedOn(t);
+      const extra = rotNext();
       hero = `<section class="hero">
-        <p class="eyebrow">今日 ${fmtDate(today())}</p>
-        <h1 class="hero-title">今日は休養日です</h1>
-        <p class="hero-meta">次は${WEEK[next.weekday]}曜日の Day${ni + 1}　${esc(next.title)}</p>
-        <a class="text-btn" href="#day-${ni}">次のメニューを見る</a>
+        <p class="eyebrow">今日 ${fmtDate(t)}</p>
+        <h1 class="hero-title">${done ? '今日のトレーニングは記録済みです' : '今日は休養日です'}</h1>
+        ${next ? `<p class="hero-meta">次は ${fmtDate(next.date)} の ${dayTitle(next.di)}</p>` : '<p class="hero-meta">予定の曜日がありません。下で曜日を選んでください。</p>'}
+        ${done ? '' : `<p class="small extra-what">今日やるなら ${dayTitle(extra)}</p>
+        <button class="btn ghost block" data-action="start-day" data-day="${extra}">今日もトレーニングする</button>
+        <p class="muted small extra-note">予定外の日に記録すると、次回以降のメニューが1つずつ後ろにずれます。部位を選んで作ることもできます(下の「今日だけ部位を選んで作る」)。</p>`}
       </section>`;
     }
+
+    // 曜日の設定(今週・来週)
+    const ws = weekStartOf(t);
+    const shownWs = ui.schedWeek === 1 ? shiftDate(ws, 7) : ws;
+    const shownWds = state.weekOverrides[shownWs] || p.weekdays;
+    const overridden = !!state.weekOverrides[shownWs];
+    const sched = `<section class="sec">
+      <header class="day-head"><h2 class="sec-h">トレーニングする曜日</h2></header>
+      <div class="seg seg-2">${[[0, '今週 ' + fmtDate(ws).replace(/\(.\)/, '') + '〜'], [1, '来週 ' + fmtDate(shiftDate(ws, 7)).replace(/\(.\)/, '') + '〜']].map(([k, l]) => `<button class="${(ui.schedWeek || 0) === k ? 'on' : ''}" data-action="sched-week" data-w="${k}">${l}</button>`).join('')}</div>
+      <div class="chips wd-chips">${WEEK.map((w, i) => chip('sched-wd', i, w, shownWds.includes(i), `aria-pressed="${shownWds.includes(i)}"`)).join('')}</div>
+      <p class="muted small">${overridden
+        ? `この週だけ ${wdNames(shownWds)} に変えています。<button class="text-btn" data-action="sched-reset">いつもの曜日(${wdNames(p.weekdays)})に戻す</button>`
+        : `毎週 ${wdNames(p.weekdays)} で続けます。押して変えると「この週だけ」か「来週以降も毎週」かを選べます。`}</p>
+    </section>`;
+
+    const upList = `<section class="sec">
+      <h2 class="sec-h">これからの予定</h2>
+      ${up.length ? `<ul class="up-list">${up.map((u) => `<li><span class="up-date">${fmtDate(u.date)}${u.date === t ? '<small>今日</small>' : ''}</span><a href="#day-${u.di}">${dayTitle(u.di)}</a><span class="muted small">約${plan.days[u.di].estMin}分</span></li>`).join('')}</ul>` : '<p class="muted small">予定の曜日がありません。</p>'}
+      <p class="muted small">Day1から順番に回します。予定外の日にトレーニングしたり休んだりしても、次にやるDayから続きます。</p>
+    </section>`;
+
     const summary = `<p class="plan-meta">${esc(g.label)}　${EXPERIENCE[p.experience].label}・${EQUIPMENT[p.equipment].label}・週${p.days}回・1回${p.minutes}分
       <button class="text-btn" data-action="edit-profile">条件を変える</button></p>`;
 
-    const days = plan.days.map((s, di) => `<section class="day ${di === todayIdx ? 'is-today' : ''}" id="day-${di}">
-      <div class="day-wd" aria-hidden="true">${WEEK[s.weekday]}</div>
+    const nextIdx = next ? next.di : rotNext();
+    const days = plan.days.map((s, di) => `<section class="day ${di === nextIdx ? 'is-next' : ''}" id="day-${di}">
+      <div class="day-wd" aria-hidden="true">${di + 1}</div>
       <div class="day-body">
-        <header class="day-head"><h3>Day${di + 1}　${esc(s.title)}</h3><span class="muted small">約${s.estMin}分</span></header>
+        <header class="day-head"><h3>Day${di + 1}　${esc(s.title)}${di === nextIdx ? '<small class="next-tag">次はこれ</small>' : ''}</h3><span class="muted small">約${s.estMin}分</span></header>
         ${sessionBlock(s, { swap: true, day: di })}
-        ${di === todayIdx ? '' : `<button class="btn ghost" data-action="start-day" data-day="${di}">このメニューで記録を始める</button>`}
+        <button class="btn ghost" data-action="start-day" data-day="${di}">このメニューで記録を始める</button>
       </div>
     </section>`).join('');
 
@@ -574,7 +668,7 @@
       ${q.result ? `<div class="quick-result"><p class="muted small">約${q.result.estMin}分</p>${sessionBlock(q.result)}<button class="btn primary block" data-action="start-quick">このメニューで記録を始める</button></div>` : ''}
     </section>`;
 
-    return hero + summary + `<h2 class="sec-h week-h">今週の予定</h2>` + days + notes + quick;
+    return hero + sched + upList + summary + `<h2 class="sec-h week-h">メニューの中身</h2>` + days + notes + quick;
   }
 
   // ----- 記録画面 -----
@@ -613,8 +707,8 @@
     } else {
       html += `<section class="hero">
         <p class="eyebrow">今週</p>
-        <p class="big-stat"><span class="num">${thisWeek}</span><span class="unit">/ ${state.profile.days}回</span></p>
-        <div class="meter"><div style="width:${Math.min(100, (thisWeek / state.profile.days) * 100)}%"></div></div>
+        <p class="big-stat"><span class="num">${thisWeek}</span><span class="unit">/ ${weekdaysFor(today()).length}回</span></p>
+        <div class="meter"><div style="width:${Math.min(100, (thisWeek / weekdaysFor(today()).length) * 100)}%"></div></div>
         <p class="muted small">記録中のトレーニングはありません。「メニュー」から記録を始められます。</p>
         <button class="btn primary block" data-action="tab" data-tab="menu">メニューを開く</button>
       </section>`;
@@ -1342,7 +1436,7 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
           <dt>身長・体重</dt><dd>${p.height}cm・${p.weight}kg(登録時)</dd>
           <dt>運動経験</dt><dd>${EXPERIENCE[p.experience].label}</dd>
           <dt>環境</dt><dd>${EQUIPMENT[p.equipment].label}</dd>
-          <dt>頻度・時間</dt><dd>週${p.days}回・1回${p.minutes}分</dd>
+          <dt>曜日・時間</dt><dd>毎週 ${wdNames(p.weekdays)}(週${p.weekdays.length}回)・1回${p.minutes}分</dd>
           <dt>メニュー</dt><dd>${p.mode === 'split' ? '部位別' : 'おまかせ'}${p.focus.length ? '(' + p.focus.map((k) => PARTS[k]).join('・') + ')' : ''}</dd>
         </dl>
         <button class="btn ghost" data-action="edit-profile">条件を変えてメニューを作り直す</button>
@@ -1379,6 +1473,13 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         ui.ob.focus = f.includes(d.value) ? f.filter((x) => x !== d.value) : f.concat(d.value);
         ui.obError = ''; render(); break;
       }
+      case 'ob-wd': {
+        const v = Number(d.value);
+        const w = ui.ob.weekdays || [];
+        ui.ob.weekdays = (w.includes(v) ? w.filter((x) => x !== v) : w.concat(v)).sort((a, b) => a - b);
+        ui.ob.days = ui.ob.weekdays.length;
+        ui.obError = ''; render(); break;
+      }
       case 'ob-focus-all': ui.ob.focus = PART_KEYS.slice(); ui.obError = ''; render(); break;
       case 'ob-back': ui.obStep -= 1; ui.obError = ''; render(); break;
       case 'ob-cancel': ui.ob = null; ui.obStep = 0; ui.obError = ''; render(); break;
@@ -1392,12 +1493,51 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
       case 'edit-profile':
         ui.ob = JSON.parse(JSON.stringify(state.profile));
         ui.ob.experience = String(ui.ob.experience);
+        if (!Array.isArray(ui.ob.weekdays)) ui.ob.weekdays = (WEEK_PATTERNS[ui.ob.days] || [0, 2, 4]).slice();
         ui.obStep = 0; render(); window.scrollTo(0, 0); break;
 
       case 'swap': swapExercise(Number(d.day), Number(d.ex)); break;
       case 'start-day': {
-        const s = state.plan.days[Number(d.day)];
-        startSession(s, 'Day' + (Number(d.day) + 1) + ': ' + s.title);
+        const di = Number(d.day);
+        const s = state.plan.days[di];
+        startSession(s, 'Day' + (di + 1) + ': ' + s.title, { rotIdx: di });
+        break;
+      }
+      case 'sched-week': ui.schedWeek = Number(d.w); render(); break;
+      case 'sched-reset': {
+        const ws = weekStartOf(today());
+        delete state.weekOverrides[ui.schedWeek === 1 ? shiftDate(ws, 7) : ws];
+        save(); render(); toast('いつもの曜日に戻しました'); break;
+      }
+      case 'sched-wd': {
+        const ws0 = weekStartOf(today());
+        const ws = ui.schedWeek === 1 ? shiftDate(ws0, 7) : ws0;
+        const cur = state.weekOverrides[ws] || state.profile.weekdays;
+        const v = Number(d.value);
+        const next = (cur.includes(v) ? cur.filter((x) => x !== v) : cur.concat(v)).sort((a, b) => a - b);
+        if (!next.length) { notify('トレーニングする曜日を1日以上選んでください'); break; }
+        if (next.length > 6) { notify('週に1日は休みの日を作ってください(最大6日)'); break; }
+        const label = ui.schedWeek === 1 ? '来週' : '今週';
+        showModal(`<h3>曜日を ${wdNames(next)} にします</h3><p class="small">${label}だけ変えますか？それとも、${label}から毎週この曜日にしますか？</p>
+          <div class="modal-actions modal-col"><button class="btn ghost" data-scope="week">${label}だけ</button><button class="btn primary" data-scope="always" data-modal-focus>${label}から毎週</button><button class="text-btn" data-modal="close">やめる</button></div>`,
+          (wrap) => {
+            wrap.querySelector('[data-scope="week"]').addEventListener('click', () => {
+              if (next.join() === state.profile.weekdays.join()) delete state.weekOverrides[ws];
+              else state.weekOverrides[ws] = next;
+              closeModal(); save(); render(); toast(label + 'だけ ' + wdNames(next) + ' にしました');
+            });
+            wrap.querySelector('[data-scope="always"]').addEventListener('click', () => {
+              const countChanged = next.length !== state.profile.weekdays.length;
+              // 来週から変える場合、今週はそれまでの曜日のまま残す
+              if (ws !== ws0 && !state.weekOverrides[ws0]) state.weekOverrides[ws0] = state.profile.weekdays.slice();
+              state.profile.weekdays = next;
+              state.profile.days = next.length;
+              Object.keys(state.weekOverrides).forEach((k) => { if (k >= ws) delete state.weekOverrides[k]; });
+              if (countChanged) { state.plan = generatePlan(state.profile); state.rotation = { next: 0 }; }
+              closeModal(); save(); render();
+              toast(countChanged ? '週' + next.length + '回に合わせてメニューを作り直しました' : '毎週 ' + wdNames(next) + ' にしました');
+            });
+          });
         break;
       }
       case 'quick-part': {
@@ -1415,7 +1555,7 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         q.result = buildSession(parts, { profile: state.profile, minutes: q.minutes, focus: [], variant: q.variant });
         render(); break;
       }
-      case 'start-quick': startSession(ui.quick.result, ui.quick.parts.map((k) => PARTS[k]).join('・')); break;
+      case 'start-quick': startSession(ui.quick.result, ui.quick.parts.map((k) => PARTS[k]).join('・'), { parts: ui.quick.parts.slice() }); break;
 
       case 'set-done': {
         const s = state.active.entries[Number(d.ei)].sets[Number(d.si)];
@@ -1436,7 +1576,12 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         const doSave = () => {
           state.logs.unshift({ date: act.date, title: act.title, entries, note: act.note });
           state.logs.sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0));
+          const moved = advanceRotation(act);
           state.active = null; ui.openLog = null; save(); render(); window.scrollTo(0, 0);
+          const nx = upcoming(1)[0];
+          toast(moved != null
+            ? '鍛えた部位とかぶらないよう、次回は Day' + (moved + 1) + ' にしました'
+            : '保存しました' + (nx ? '。次は ' + fmtDate(nx.date) + ' の Day' + (nx.di + 1) : ''));
         };
         if (!entries.length) askConfirm('入力されたセットがありません。それでも保存しますか？', doSave, '保存する');
         else doSave();
