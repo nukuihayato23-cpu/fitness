@@ -433,3 +433,9 @@ label.btn { cursor: pointer; }
 .out-list li:first-child { border-top: 0; }
 .out-right { display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap; }
 .out-right .text-btn { min-height: 32px; padding: 2px; }
+
+.brand { font-weight: 700; font-size: 13px; letter-spacing: 0.08em; color: var(--accent); margin: 0 0 10px; }
+/* ホーム画面から開いたとき(アドレスバーなし)は、上のステータスバーと重ならないようにする */
+@media (display-mode: standalone) {
+  body { padding-top: env(safe-area-inset-top, 0px); }
+}

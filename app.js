@@ -4,7 +4,7 @@
 
   const STORAGE_KEY = 'fitness-app-v1';
   // 更新したら index.html の ?v= と一緒に上げる(古いファイルのキャッシュ対策)
-  const APP_VERSION = '13';
+  const APP_VERSION = '14';
   const WEEK = ['月', '火', '水', '木', '金', '土', '日'];
   const WEEK_PATTERNS = {
     1: [2], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5],
@@ -520,6 +520,7 @@
     const isLast = ui.obStep === steps.length - 1;
     app.innerHTML = `<main class="container onboarding">
       <header class="ob-head">
+        <p class="brand">マスメニュ</p>
         <p class="step-label"><span class="num">${ui.obStep + 1}</span> / ${steps.length}　${steps[ui.obStep]}</p>
         <div class="progress"><div style="width:${((ui.obStep + 1) / steps.length) * 100}%"></div></div>
       </header>
