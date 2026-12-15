@@ -4,7 +4,7 @@
 
   const STORAGE_KEY = 'fitness-app-v1';
   // 更新したら index.html の ?v= と一緒に上げる(古いファイルのキャッシュ対策)
-  const APP_VERSION = '15';
+  const APP_VERSION = '16';
   const WEEK = ['月', '火', '水', '木', '金', '土', '日'];
   const WEEK_PATTERNS = {
     1: [2], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5],
@@ -447,7 +447,11 @@
   function render() {
     if (!state.profile || ui.ob) { renderOnboarding(); return; }
     const views = { menu: viewMenu, log: viewLog, meals: viewMeals, weight: viewWeight, settings: viewSettings };
+    // 横にスクロールする列は、描き直しても位置を保つ
+    const keep = {};
+    app.querySelectorAll('[data-keep-x]').forEach((el) => { keep[el.dataset.keepX] = el.scrollLeft; });
     app.innerHTML = '<main class="container">' + views[ui.tab]() + '</main>' + navBar();
+    app.querySelectorAll('[data-keep-x]').forEach((el) => { if (keep[el.dataset.keepX] != null) el.scrollLeft = keep[el.dataset.keepX]; });
   }
 
   function navBar() {
@@ -1414,7 +1418,7 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         <div class="chips">${Object.entries(MEAL_CATS).map(([k, l]) => chip('meal-cat', k, l, ui.mealCat === k)).join('')}</div>
         <div id="photo-area">${photoBlock()}</div>
         <input type="search" placeholder="食品を検索(例: はむ、ぎゅうどん)" value="${esc(ui.foodQuery)}" data-food-query>
-        <div class="chips scroll">${foodCatChips()}</div>
+        <div class="chips scroll" data-keep-x="food-cats">${foodCatChips()}</div>
         <div id="sel-area">${selPanel()}</div>
         <ul class="food-pick">${foodPickItems()}</ul>
         <details class="manual"><summary>手入力で追加(外食・コンビニ商品など)</summary>
@@ -1650,8 +1654,19 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         break;
 
       case 'meal-date': ui.mealDate = shiftDate(ui.mealDate, Number(d.d)); ui.planPick = {}; render(); break;
-      case 'food-cat': ui.foodCat = d.value; ui.foodQuery = ''; render(); document.getElementById('food-add').scrollIntoView(); break;
-      case 'meal-cat': ui.mealCat = d.value; render(); document.getElementById('food-add').scrollIntoView(); break;
+      case 'food-cat': {
+        ui.foodCat = d.value; ui.foodQuery = ''; render();
+        // 押したボタンが画面の端で切れていれば、見える位置まで横に寄せる(縦には動かさない)
+        const row = app.querySelector('[data-keep-x="food-cats"]');
+        const btn = row && row.querySelector('.chip.selected');
+        if (btn) {
+          const r = row.getBoundingClientRect(), b = btn.getBoundingClientRect();
+          if (b.left < r.left) row.scrollLeft -= r.left - b.left + 16;
+          else if (b.right > r.right) row.scrollLeft += b.right - r.right + 16;
+        }
+        break;
+      }
+      case 'meal-cat': ui.mealCat = d.value; render(); break;
       case 'food-select': {
         const f = pickList()[Number(d.fi)];
         if (!f) break;
