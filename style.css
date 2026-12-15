@@ -1,4 +1,4 @@
-/* 紙と墨のベースに、押してほしい操作だけ深緑を使う。カードは使わず、線と背景の差で区切る */
+/* 本文は中ゴシック相当(Noto Sans JP 500)。紙と墨のベースに、押してほしい操作だけ深緑を使う。カードは使わず、線と背景の差で区切る */
 :root {
   --paper: #f3f4f1;
   --surface: #ffffff;
@@ -9,8 +9,8 @@
   --on-accent: #ffffff;
   --danger: #a8321f;
   --overlay: rgba(20, 24, 22, 0.5);
-  --font-body: "BIZ UDPGothic", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
-  --font-num: "Barlow Semi Condensed", "BIZ UDPGothic", "Hiragino Sans", sans-serif;
+  --font-body: "Noto Sans JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", sans-serif;
+  --font-num: "Barlow Semi Condensed", "Noto Sans JP", "Hiragino Sans", sans-serif;
   --nav-h: 56px;
 }
 @media (prefers-color-scheme: dark) {
@@ -47,6 +47,7 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-body);
+  font-weight: 500;
   font-size: 15px;
   line-height: 1.65;
 }
@@ -67,7 +68,7 @@ a { color: var(--ink); text-underline-offset: 3px; }
   letter-spacing: 0.01em;
 }
 .num-sm { font-family: var(--font-num); font-weight: 600; font-size: 18px; font-variant-numeric: tabular-nums; }
-.num-sm small { font-family: var(--font-body); font-size: 12px; font-weight: 400; color: var(--sub); margin-left: 2px; }
+.num-sm small { font-family: var(--font-body); font-size: 12px; font-weight: 500; color: var(--sub); margin-left: 2px; }
 
 /* ---------- layout ---------- */
 .container {
@@ -114,7 +115,7 @@ a { color: var(--ink); text-underline-offset: 3px; }
 .btn.ghost { background: var(--surface); }
 .btn.block { width: 100%; }
 .btn.small { min-height: 36px; padding: 6px 12px; font-size: 13px; }
-.btn.tiny { min-height: 34px; padding: 4px 10px; font-size: 13px; font-weight: 400; }
+.btn.tiny { min-height: 34px; padding: 4px 10px; font-size: 13px; font-weight: 500; }
 .text-btn {
   background: none; border: 0; padding: 6px 2px; min-height: 36px;
   color: var(--ink); font-size: 14px; text-decoration: underline; text-underline-offset: 3px;
@@ -203,7 +204,7 @@ textarea { resize: vertical; }
 .ex:first-child { border-top: 0; }
 .ex-main { flex: 1; min-width: 0; }
 .ex-name { font-weight: 700; }
-.ex.sub .ex-name { font-weight: 400; color: var(--sub); font-size: 14px; }
+.ex.sub .ex-name { font-weight: 500; color: var(--sub); font-size: 14px; }
 .ex details summary { cursor: pointer; list-style: none; }
 .ex details summary::-webkit-details-marker { display: none; }
 .tag { font-size: 12px; color: var(--sub); margin-left: 4px; }
