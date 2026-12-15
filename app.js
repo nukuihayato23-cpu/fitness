@@ -4,7 +4,7 @@
 
   const STORAGE_KEY = 'fitness-app-v1';
   // 更新したら index.html の ?v= と一緒に上げる(古いファイルのキャッシュ対策)
-  const APP_VERSION = '12';
+  const APP_VERSION = '13';
   const WEEK = ['月', '火', '水', '木', '金', '土', '日'];
   const WEEK_PATTERNS = {
     1: [2], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5],
@@ -17,7 +17,7 @@
   function defaultState() {
     return {
       profile: null, plan: null, logs: [], meals: {}, customFoods: [], weights: [], active: null,
-      prefs: { mealLevel: 'both', mealSlots: ['breakfast', 'lunch', 'dinner', 'snack'], useFridge: true },
+      prefs: { mealLevel: 'both', mealModes: { breakfast: 'cook', lunch: 'cook', dinner: 'cook', snack: 'cook' }, useFridge: true },
       fridge: [],
       lockedPlans: {},
       planSlots: {},
@@ -39,6 +39,10 @@
   }
 
   let state = load();
+  // 食事ごとの「自炊・外食・食べない」へ。以前の「食べる食事」の選択は自炊として引き継ぐ
+  const slotsToModes = (list) => Object.fromEntries(Object.keys(MEAL_CATS).map((k) => [k, list.includes(k) ? 'cook' : 'skip']));
+  if (!state.prefs.mealModes) state.prefs.mealModes = slotsToModes(state.prefs.mealSlots || Object.keys(MEAL_CATS));
+  Object.keys(state.planSlots || {}).forEach((d) => { if (Array.isArray(state.planSlots[d])) state.planSlots[d] = slotsToModes(state.planSlots[d]); });
   // 曜日を手動で選ぶ前のデータは、週◯回から曜日を補う
   if (state.profile && !Array.isArray(state.profile.weekdays)) {
     state.profile.weekdays = (WEEK_PATTERNS[state.profile.days] || [0, 2, 4]).slice();
@@ -872,6 +876,7 @@
   }
   // 献立(主菜・副菜・汁物・もう一品)で使う食材。調味料とご飯は家にあるものとする
   function mealIngredients(sl) {
+    if (sl.out) return [];
     const uses = [].concat(sl.dish.uses || [], ...sl.items.map((it) => (it.side && it.side.uses) || (it.soup && it.soup.uses) || (it.addon && it.addon.uses) || []));
     return Array.from(new Set(uses));
   }
@@ -970,14 +975,44 @@
     return best;
   }
 
-  function slotsFor(date) { return state.planSlots[date] || state.prefs.mealSlots; }
+  const MEAL_MODES = { cook: '自炊', out: '外食', skip: '食べない' };
+  function modesFor(date) { return Object.assign({}, state.prefs.mealModes, state.planSlots[date] || {}); }
+
+  // 外食の候補: 外食・韓国料理・コンビニから、目安に近い組み合わせを選ぶ
+  const OUT_SIDES = ['サラダ(野菜のみ)', '味噌汁', 'サラダチキン', '卵', 'ヨーグルト(無糖)'];
+  function eatOutOptions(slot, T) {
+    const byName = Object.fromEntries(FOODS.map((f) => [f.name, f]));
+    const mains = [];
+    FOODS.forEach((f) => {
+      if (slot === 'snack') {
+        if (['conv', 'supp', 'snack'].includes(f.cat) && f.kcal >= 80) mains.push({ f, q: 1 });
+        return;
+      }
+      if ((f.cat === 'eatout' || f.cat === 'korean') && f.kcal >= 250 && !/1貫|1切れ|^フライドポテト|マッコリ/.test(f.unit + f.name)) mains.push({ f, q: 1 });
+      if (f.cat === 'conv' && /おにぎり|サンドイッチ/.test(f.name)) { mains.push({ f, q: 1 }); mains.push({ f, q: 2 }); }
+    });
+    const sides = slot === 'snack' ? [] : OUT_SIDES.map((n) => byName[n]).filter(Boolean);
+    const combos = [];
+    mains.forEach((m) => {
+      [null].concat(sides).forEach((sd) => {
+        const items = [{ name: m.f.name, amount: m.q === 1 ? m.f.unit : m.f.unit + ' ×' + m.q, n: [m.f.kcal * m.q, m.f.p * m.q, m.f.f * m.q, m.f.c * m.q] }];
+        if (sd) items.push({ name: sd.name, amount: sd.unit, n: [sd.kcal, sd.p, sd.f, sd.c] });
+        const total = items.reduce((a, it) => addN(a, it.n), [0, 0, 0, 0]);
+        combos.push({ key: m.f.name, items, total, score: mealScore(total, T) });
+      });
+    });
+    combos.sort((a, b) => a.score - b.score);
+    const seen = new Set();
+    return combos.filter((c) => !seen.has(c.key) && seen.add(c.key)).slice(0, 9);
+  }
 
   function mealPlan() {
     const t = nutritionTargets();
     const pref = state.prefs.mealLevel;
     const logged = state.meals[ui.mealDate] || [];
     const eaten = sumMeals(logged);
-    const chosen = slotsFor(ui.mealDate);
+    const modes = modesFor(ui.mealDate);
+    const chosen = Object.keys(MEAL_CATS).filter((k) => modes[k] !== 'skip');
     const doneSlots = Object.keys(MEAL_CATS).filter((cat) => logged.some((it) => it.cat === cat));
     const openSlots = Object.keys(MEAL_CATS).filter((cat) => chosen.includes(cat) && !doneSlots.includes(cat));
     const rem = [t.kcal - eaten.kcal, Math.max(0, t.p - eaten.p), Math.max(0, t.f - eaten.f), Math.max(0, t.c - eaten.c)];
@@ -987,7 +1022,16 @@
     const usedDishes = new Set();
     if (rem[0] >= 150) {
       const locks = state.lockedPlans[ui.mealDate] || {};
+      // 外食の食事は、割り当てた目安に合う外食の候補を出す
+      openSlots.filter((slot) => modes[slot] === 'out').forEach((slot) => {
+        const T = scaleN(rem, SLOT_WEIGHT[slot] / wsum);
+        const options = eatOutOptions(slot, T);
+        const k = (ui.planPick[slot] || 0) * 3;
+        const shown = options.slice(k % options.length, (k % options.length) + 3);
+        slots[slot] = { out: true, T, options: shown, total: T };
+      });
       openSlots.forEach((slot) => {
+        if (slots[slot]) return;
         const r = locks[slot] && lockedMeal(locks[slot], scaleN(rem, SLOT_WEIGHT[slot] / wsum));
         if (r) { usedDishes.add(r.dish.name); slots[slot] = Object.assign(r, { T: scaleN(rem, SLOT_WEIGHT[slot] / wsum) }); }
       });
@@ -1014,7 +1058,7 @@
         slots[slot] = Object.assign(pick, { T });
       });
     }
-    return { t, eaten, chosen, doneSlots, openSlots, rem, slots };
+    return { t, eaten, modes, chosen, doneSlots, openSlots, rem, slots };
   }
 
   function viewMealPlan() {
@@ -1022,14 +1066,14 @@
     const pref = state.prefs.mealLevel;
     const planned = Object.values(plan.slots).reduce((acc, sl) => addN(acc, sl.total), [0, 0, 0, 0]);
     const day = addN([plan.eaten.kcal, plan.eaten.p, plan.eaten.f, plan.eaten.c], planned);
-    const same = plan.chosen.join() === state.prefs.mealSlots.join();
+    const same = Object.keys(MEAL_CATS).every((k) => plan.modes[k] === state.prefs.mealModes[k]);
     const have = fridgeHave();
     const allIngr = Array.from(new Set([].concat(...Object.values(plan.slots).map(mealIngredients))));
     const toBuy = allIngr.filter((u) => !have.has(u));
     const fromFridge = allIngr.filter((u) => have.has(u));
     let html = `<section class="sec plan-opts">
-      <div class="field-label">この日に食べる食事</div>
-      <div class="chips">${Object.entries(MEAL_CATS).map(([k, l]) => chip('plan-slot-toggle', k, l, plan.chosen.includes(k))).join('')}</div>
+      <div class="field-label">この日の食事</div>
+      <div class="mode-table">${Object.entries(MEAL_CATS).map(([k, l]) => `<div class="mode-row"><span class="mode-label">${l}</span><div class="mode-opts" role="group" aria-label="${l}">${Object.entries(MEAL_MODES).map(([m, ml]) => `<button class="mode-opt ${plan.modes[k] === m ? 'on' : ''}" data-action="plan-mode" data-slot="${k}" data-mode="${m}" aria-pressed="${plan.modes[k] === m}">${ml}</button>`).join('')}</div></div>`).join('')}</div>
       ${same ? '' : '<button class="text-btn" data-action="plan-slot-default">この組み合わせをいつもの設定にする</button>'}
       <div class="field-label">料理の手間</div>
       <div class="chips">${Object.entries(LEVELS).map(([k, l]) => chip('plan-level', k, l, pref === k)).join('')}</div>
@@ -1040,7 +1084,7 @@
     <section class="hero">
       <p class="eyebrow">この献立で食べた場合</p>
       <p class="big-stat"><span class="num">${Math.round(day[0]).toLocaleString()}</span><span class="unit">/ ${plan.t.kcal.toLocaleString()}kcal</span></p>
-      <p class="muted small">${plan.doneSlots.length ? '記録済みの食事(' + Math.round(plan.eaten.kcal) + 'kcal)を差し引き、' : ''}残りを${plan.openSlots.map((k) => MEAL_CATS[k]).join('・') || '—'}に振り分けています。ご飯は${stapleItem('rice').amount}で固定し、おかずの量で調整しています。</p>
+      <p class="muted small">${plan.doneSlots.length ? '記録済みの食事(' + Math.round(plan.eaten.kcal) + 'kcal)を差し引き、' : ''}残りを${plan.openSlots.map((k) => MEAL_CATS[k] + (plan.modes[k] === 'out' ? '(外食)' : '')).join('・') || '—'}に振り分けています。外食は目安のカロリーで計算しています。自炊のご飯は${stapleItem('rice').amount}で固定し、おかずの量で調整しています。</p>
       ${bar('カロリー', day[0], plan.t.kcal, 'kcal', 'k')}
       ${bar('タンパク質(P)', day[1], plan.t.p, 'g', 'p')}
       ${bar('脂質(F)', day[2], plan.t.f, 'g', 'f')}
@@ -1070,6 +1114,18 @@
       }
       const sl = plan.slots[slot];
       if (!sl) return;
+      if (sl.out) {
+        html += `<section class="plan-slot">
+          <header class="day-head"><h3>${label}<small class="mode-tag">外食</small></h3><span class="muted small">目安 ${Math.round(sl.T[0])}kcal・P${Math.round(sl.T[1])}g</span></header>
+          <p class="muted small">この食事は外食の予定です。目安に近いメニューの例:</p>
+          <ul class="out-list">${sl.options.map((o, oi) => `<li>
+            <div><b>${o.items.map((it) => esc(it.name)).join(' ＋ ')}</b><div class="muted small">${o.items.map((it) => esc(it.amount)).join(' ＋ ')}</div></div>
+            <div class="out-right"><span class="num-sm">${Math.round(o.total[0])}<small>kcal</small></span><span class="muted small">P${round(o.total[1], 1)}</span>
+            <button class="text-btn" data-action="out-log" data-slot="${slot}" data-opt="${oi}">これを食べた</button></div></li>`).join('')}</ul>
+          <div class="row-btns"><button class="btn ghost" data-action="plan-reroll" data-slot="${slot}">ほかの候補</button><button class="btn ghost" data-action="out-other" data-slot="${slot}">別のものを食べたので記録する</button></div>
+        </section>`;
+        return;
+      }
       const d = sl.dish;
       const sideItem = sl.items.find((it) => it.side);
       html += `<section class="plan-slot">
@@ -1614,16 +1670,32 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         break;
       }
       case 'meal-view': ui.mealView = d.v; render(); window.scrollTo(0, 0); break;
-      case 'plan-slot-toggle': {
-        const cur = slotsFor(ui.mealDate);
-        const next = cur.includes(d.value) ? cur.filter((x) => x !== d.value) : cur.concat(d.value);
-        state.planSlots[ui.mealDate] = Object.keys(MEAL_CATS).filter((k) => next.includes(k));
+      case 'plan-mode': {
+        const cur = modesFor(ui.mealDate);
+        cur[d.slot] = d.mode;
+        state.planSlots[ui.mealDate] = cur;
+        if (state.lockedPlans[ui.mealDate]) delete state.lockedPlans[ui.mealDate][d.slot];
+        ui.planPick[d.slot] = 0;
         save(); render(); break;
       }
       case 'plan-slot-default':
-        state.prefs.mealSlots = slotsFor(ui.mealDate).slice();
+        state.prefs.mealModes = modesFor(ui.mealDate);
         delete state.planSlots[ui.mealDate];
-        save(); render(); toast('いつも食べる食事を保存しました'); break;
+        save(); render(); toast('いつもの食事の組み合わせを保存しました'); break;
+      case 'out-log': {
+        const sl = mealPlan().slots[d.slot];
+        const o = sl && sl.options && sl.options[Number(d.opt)];
+        if (!o) break;
+        const list = state.meals[ui.mealDate] || (state.meals[ui.mealDate] = []);
+        o.items.forEach((it) => list.push({ cat: d.slot, name: it.name, unit: '', amount: it.amount, qty: 1, kcal: it.n[0], p: it.n[1], f: it.n[2], c: it.n[3] }));
+        save(); render();
+        toast(MEAL_CATS[d.slot] + 'に「' + o.items.map((it) => it.name).join('＋') + '」を記録しました');
+        break;
+      }
+      case 'out-other':
+        ui.mealView = 'log'; ui.mealCat = d.slot; render();
+        document.getElementById('food-add').scrollIntoView();
+        break;
       case 'plan-level': state.prefs.mealLevel = d.value; ui.planPick = {}; save(); render(); break;
       case 'plan-reroll':
         if (state.lockedPlans[ui.mealDate] && state.lockedPlans[ui.mealDate][d.slot]) { delete state.lockedPlans[ui.mealDate][d.slot]; save(); }
@@ -1660,7 +1732,7 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
       case 'shop-done': {
         const names = d.items.split(',').filter(Boolean);
         const cur = mealPlan();
-        Object.entries(cur.slots).forEach(([slot, sl]) => lockPlan(ui.mealDate, slot, sl));
+        Object.entries(cur.slots).forEach(([slot, sl]) => { if (!sl.out) lockPlan(ui.mealDate, slot, sl); });
         const have = fridgeHave();
         names.filter((n) => !have.has(n)).forEach(addFridge);
         save(); render(); toast(names.length + '品を冷蔵庫に入れました');

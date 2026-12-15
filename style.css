@@ -418,3 +418,18 @@ label.btn { cursor: pointer; }
 .modal-col .text-btn { align-self: center; }
 .day-head > span { white-space: nowrap; }
 .extra-what { margin: 0 0 8px; font-weight: 700; }
+
+/* meal modes */
+.mode-table { border-top: 1px solid var(--line); margin-bottom: 4px; }
+.mode-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.mode-label { font-weight: 700; min-width: 3em; }
+.mode-opts { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.mode-opt { background: none; border: 0; border-left: 1px solid var(--line); padding: 8px 12px; min-height: 40px; cursor: pointer; color: var(--sub); font-size: 14px; }
+.mode-opt:first-child { border-left: 0; }
+.mode-opt.on { background: var(--ink); color: var(--paper); font-weight: 700; }
+.mode-tag { font-size: 12px; font-weight: 700; margin-left: 8px; border: 1px solid var(--ink); border-radius: 3px; padding: 0 5px; vertical-align: 2px; }
+.out-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.out-list li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.out-list li:first-child { border-top: 0; }
+.out-right { display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap; }
+.out-right .text-btn { min-height: 32px; padding: 2px; }
