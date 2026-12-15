@@ -440,3 +440,8 @@ label.btn { cursor: pointer; }
 @media (display-mode: standalone) {
   body { padding-top: env(safe-area-inset-top, 0px); }
 }
+
+.mext-groups { margin-top: 0; }
+.grams { display: flex; align-items: center; gap: 4px; }
+.grams input { width: 5.5em; text-align: right; font-family: var(--font-num); font-size: 20px; font-weight: 600; }
+.grams em { font-style: normal; color: var(--sub); }

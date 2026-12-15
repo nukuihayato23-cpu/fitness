@@ -12,3 +12,8 @@
 - `app.js` … メニュー作成ロジックと画面
 - `style.css` … 見た目
 - `manifest.webmanifest`・`icons/` … ホーム画面に追加したときのアプリ名とアイコン(`icons/icon-source.html` がアイコンの元データ)
+
+## 食品データの出典
+- 「成分表」の食品(2,538品)は、文部科学省「日本食品標準成分表(八訂)増補2023年」の値(可食部100gあたり)です。
+- 検索用の別名には、「日本食品標準成分表2010」の食品名別索引を使っています。
+- `mext-foods.js` は `scripts/build_mext.py` で生成しています(成分表のExcelと、索引PDFを `pdftotext -layout` したテキストを `scripts/parse_index.py` に通したものが入力)。

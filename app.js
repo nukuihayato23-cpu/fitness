@@ -4,7 +4,7 @@
 
   const STORAGE_KEY = 'fitness-app-v1';
   // 更新したら index.html の ?v= と一緒に上げる(古いファイルのキャッシュ対策)
-  const APP_VERSION = '16';
+  const APP_VERSION = '17';
   const WEEK = ['月', '火', '水', '木', '金', '土', '日'];
   const WEEK_PATTERNS = {
     1: [2], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5],
@@ -58,6 +58,8 @@
     foodCat: null,
     selFood: null,
     selQty: 1,
+    selGrams: 100,
+    mextGroup: '11',
     mealView: 'log',
     planPick: {},
     fridgeQuery: '',
@@ -765,7 +767,7 @@
         if (seen.has(it.name)) continue;
         seen.add(it.name);
         const q = it.qty || 1;
-        out.push({ name: it.name, unit: it.unit || '', kcal: round(it.kcal / q), p: round(it.p / q, 1), f: round(it.f / q, 1), c: round(it.c / q, 1) });
+        out.push({ name: it.name, unit: it.unit || '', per100: !!it.per100, kcal: round(it.kcal / q), p: round(it.p / q, 1), f: round(it.f / q, 1), c: round(it.c / q, 1) });
         if (out.length >= 20) return out;
       }
     }
@@ -777,15 +779,35 @@
     return recentFoods().length ? 'recent' : 'all';
   }
 
+  // 日本食品標準成分表の全食品(100gあたり)。検索用の文字列は初めて使うときに作る
+  let mextList = null;
+  function mextFoods() {
+    if (!mextList) {
+      mextList = (typeof MEXT_FOODS === 'undefined' ? [] : MEXT_FOODS).map(([code, name, kw, kcal, p, f, c]) => ({
+        code, name, unit: '100g', per100: true, mext: true, grp: code.slice(0, 2), kcal, p, f, c,
+        hay: norm(name.replace(/\s+/g, '')) + ' ' + norm(kw),
+      }));
+    }
+    return mextList;
+  }
+  const MEXT_MAX = 80;
+
   // 今表示している候補リスト(検索中は全食品から探す)
   function pickList() {
     const custom = state.customFoods.map((f, ci) => Object.assign({ custom: true, ci }, f));
     const q = norm(ui.foodQuery.replace(/\s+/g, ''));
-    if (q) return custom.concat(FOODS).filter((f) => norm(f.name + ' ' + (f.k || '')).includes(q));
+    if (q) {
+      const mine = custom.concat(FOODS).filter((f) => norm(f.name + ' ' + (f.k || '')).includes(q));
+      // 成分表は、言葉が前の方に出てくる・名前が短いものを先に
+      const mx = mextFoods().map((f) => ({ f, at: f.hay.indexOf(q) })).filter((x) => x.at >= 0)
+        .sort((a, b) => a.at - b.at || a.f.name.length - b.f.name.length).slice(0, MEXT_MAX).map((x) => x.f);
+      return mine.concat(mx);
+    }
     const cat = currentFoodCat();
     if (cat === 'recent') return recentFoods();
     if (cat === 'custom') return custom;
     if (cat === 'all') return custom.concat(FOODS);
+    if (cat === 'mext') return mextFoods().filter((f) => f.grp === ui.mextGroup);
     return FOODS.filter((f) => f.cat === cat);
   }
 
@@ -796,13 +818,21 @@
     items.push(['all', 'すべて']);
     if (state.customFoods.length) items.push(['custom', 'マイ食品']);
     Object.entries(FOOD_CATS).forEach((e) => items.push(e));
+    if (mextFoods().length) items.push(['mext', '成分表(全' + mextFoods().length.toLocaleString() + '品)']);
     return items.map(([k, l]) => chip('food-cat', k, l, cat === k)).join('');
   }
 
+  function mextGroupChips() {
+    if (ui.foodQuery.trim() || currentFoodCat() !== 'mext') return '';
+    return `<div class="chips scroll mext-groups" data-keep-x="mext-groups">${Object.entries(MEXT_GROUPS).map(([k, l]) => chip('mext-grp', k, l, ui.mextGroup === k)).join('')}</div>`;
+  }
+
   function foodPickItems() {
-    return pickList().map((f, idx) =>
-      `<li class="${ui.selFood && ui.selFood.name === f.name ? 'picked' : ''}"><button data-action="food-select" data-fi="${idx}"><span>${esc(f.name)}${f.custom ? '<small class="mine">マイ</small>' : ''} <small class="muted">${esc(f.unit)}</small></span><span class="muted small">${f.kcal}kcal P${f.p}</span></button>${f.custom ? `<button class="text-btn" data-action="custom-del" data-ci="${f.ci}" aria-label="マイ食品から削除">削除</button>` : ''}</li>`
-    ).join('') || '<li class="muted small">見つかりません。ひらがなでも探せます。ない場合は下の「手入力」で追加できます。</li>';
+    const list = pickList();
+    const capped = ui.foodQuery.trim() && list.filter((f) => f.mext).length >= MEXT_MAX;
+    return list.map((f, idx) =>
+      `<li class="${ui.selFood && ui.selFood.name === f.name ? 'picked' : ''}"><button data-action="food-select" data-fi="${idx}"><span>${esc(f.name)}${f.custom ? '<small class="mine">マイ</small>' : ''}${f.mext ? '<small class="mine">成分表</small>' : ''} <small class="muted">${esc(f.unit)}${f.per100 && !f.mext ? 'あたり' : ''}</small></span><span class="muted small">${f.kcal}kcal P${f.p}</span></button>${f.custom ? `<button class="text-btn" data-action="custom-del" data-ci="${f.ci}" aria-label="マイ食品から削除">削除</button>` : ''}</li>`
+    ).join('') + (capped ? '<li class="muted small">成分表は' + MEXT_MAX + '件まで表示しています。言葉を足すと絞り込めます(例:「豚ロース 生」)。</li>' : '') || '<li class="muted small">見つかりません。ひらがなでも探せます。ない場合は下の「手入力」で追加できます。</li>';
   }
 
   // ---------- 献立提案 ----------
@@ -1168,6 +1198,20 @@
   function selPanel() {
     const f = ui.selFood;
     if (!f) return '<p class="muted small sel-hint">下の一覧から食品を選び、量を決めてから「追加」を押します。</p>';
+    if (f.per100) {
+      const g = ui.selGrams;
+      const k = g / 100;
+      return `<div class="sel-panel">
+      <div class="sel-name"><span class="muted small">選択中</span><strong>${esc(f.name)}</strong></div>
+      <div class="stepper"><button class="icon-btn" data-action="sel-g" data-d="-10" aria-label="10g減らす">−</button>
+        <label class="grams"><input type="number" inputmode="numeric" min="1" value="${g}" data-sel-grams aria-label="食べた量(g)"><em>g</em></label>
+        <button class="icon-btn" data-action="sel-g" data-d="10" aria-label="10g増やす">＋</button></div>
+      <div class="chips">${[50, 100, 150, 200, 300].map((v) => chip('sel-gset', v, v + 'g', g === v)).join('')}</div>
+      <div class="muted small" id="sel-n">${Math.round(f.kcal * k)}kcal　P${round(f.p * k, 1)} F${round(f.f * k, 1)} C${round(f.c * k, 1)}</div>
+      ${f.mext ? '<p class="muted small">日本食品標準成分表の値(可食部)です。皮や骨を除いた重さで入れてください。</p>' : ''}
+      <div class="row-btns"><button class="btn ghost" data-action="sel-cancel">やめる</button><button class="btn primary" data-action="sel-add">${MEAL_CATS[ui.mealCat]}に追加</button></div>
+    </div>`;
+    }
     const q = ui.selQty;
     return `<div class="sel-panel">
       <div class="sel-name"><span class="muted small">選択中</span><strong>${esc(f.name)}</strong><small class="muted">${esc(f.unit)}</small></div>
@@ -1419,6 +1463,7 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
         <div id="photo-area">${photoBlock()}</div>
         <input type="search" placeholder="食品を検索(例: はむ、ぎゅうどん)" value="${esc(ui.foodQuery)}" data-food-query>
         <div class="chips scroll" data-keep-x="food-cats">${foodCatChips()}</div>
+        ${mextGroupChips()}
         <div id="sel-area">${selPanel()}</div>
         <ul class="food-pick">${foodPickItems()}</ul>
         <details class="manual"><summary>手入力で追加(外食・コンビニ商品など)</summary>
@@ -1432,7 +1477,7 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
           <label class="check-label"><input type="checkbox" data-manual-save checked> マイ食品に保存して次回から選べるようにする</label>
           <button class="btn primary" data-action="manual-add">追加</button>
         </details>
-        <p class="muted small">※ 栄養価は目安です。</p>
+        <p class="muted small">※ 栄養価は目安です。「成分表」の食品は、日本食品標準成分表(八訂)増補2023年(文部科学省)の値です。</p>
       </section>`;
   }
 
@@ -1670,19 +1715,24 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
       case 'food-select': {
         const f = pickList()[Number(d.fi)];
         if (!f) break;
-        ui.selFood = Object.assign({}, f); ui.selQty = 1;
+        ui.selFood = Object.assign({}, f); ui.selQty = 1; ui.selGrams = 100;
         render();
         document.getElementById('sel-area').scrollIntoView({ block: 'nearest' });
         break;
       }
       case 'sel-qty': ui.selQty = Math.min(20, Math.max(0.5, ui.selQty + Number(d.d))); render(); break;
+      case 'sel-g': ui.selGrams = Math.min(3000, Math.max(5, Math.round(ui.selGrams + Number(d.d)))); render(); break;
+      case 'sel-gset': ui.selGrams = Number(d.value); render(); break;
+      case 'mext-grp': ui.mextGroup = d.value; render(); break;
       case 'sel-cancel': ui.selFood = null; render(); break;
       case 'sel-add': {
-        const f = ui.selFood; const q = ui.selQty;
+        const f = ui.selFood;
         if (!f) break;
+        const g = Math.max(1, num(ui.selGrams) || 100);
+        const q = f.per100 ? g / 100 : ui.selQty;
         ui.selFood = null; ui.foodQuery = '';
-        addMeal({ name: f.name, unit: f.unit, qty: q, kcal: f.kcal * q, p: f.p * q, f: f.f * q, c: f.c * q });
-        toast(f.name + (q !== 1 ? ' ×' + q : '') + ' を' + MEAL_CATS[ui.mealCat] + 'に追加しました');
+        addMeal({ name: f.name, unit: f.unit, per100: !!f.per100, amount: f.per100 ? g + 'g' : undefined, qty: q, kcal: f.kcal * q, p: f.p * q, f: f.f * q, c: f.c * q });
+        toast(f.name + (f.per100 ? ' ' + g + 'g' : q !== 1 ? ' ×' + q : '') + ' を' + MEAL_CATS[ui.mealCat] + 'に追加しました');
         break;
       }
       case 'meal-view': ui.mealView = d.v; render(); window.scrollTo(0, 0); break;
@@ -1863,6 +1913,12 @@ ${ph.memo ? '- 食べた人からの補足: ' + ph.memo + '\n' : ''}
       state.active.entries[Number(ei)].sets[Number(si)][k] = t.value; save(); return;
     }
     if (t.hasAttribute('data-active-note')) { state.active.note = t.value; save(); return; }
+    if (t.hasAttribute('data-sel-grams') && ui.selFood) {
+      ui.selGrams = Math.max(0, num(t.value) || 0);
+      const f = ui.selFood, k = ui.selGrams / 100, el = document.getElementById('sel-n');
+      if (el) el.textContent = `${Math.round(f.kcal * k)}kcal　P${round(f.p * k, 1)} F${round(f.f * k, 1)} C${round(f.c * k, 1)}`;
+      return;
+    }
     if (t.hasAttribute('data-photo-memo') && ui.photo) { ui.photo.memo = t.value; return; }
     if (t.dataset.ph && ui.photo) {
       const [i, k] = t.dataset.ph.split(':');
